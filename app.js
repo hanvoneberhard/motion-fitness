@@ -19,6 +19,8 @@
   var toastTimer = null;
   var pendingNative = {};
   var dayTimer = null;
+  var autoRefreshTimer = null;
+  var lastAutoRefreshAt = Date.now();
 
   /* ---------------------------------------------------------------- */
   /* Native bridge and network                                        */
@@ -560,7 +562,7 @@
       '<div class="onboard-icon">' + icon('target') + '</div>' +
       '<div class="onboard-copy"><strong>让计划更像你</strong>' +
       '<span>补全身高体重、睡眠与训练目标，教练会重新评估状态并重排本周计划。</span></div>' +
-      '<button type="button" class="btn btn-sm" data-action="open-profile">完善</button>' +
+      '<button type="button" class="btn btn-sm" data-action="open-profile" aria-label="完善身体档案与训练计划">完善计划</button>' +
       '</div>'
     );
   }
@@ -797,6 +799,11 @@
       state.profile.daysPerWeek + ' 练</p></div>' +
       '<button type="button" class="section-link" data-action="ai-replan">AI 重排' +
       icon('spark', 'xs') + '</button></div>' +
+      '<div class="card plan-refine" style="margin-top:2px;margin-bottom:10px;padding:12px">' +
+      '<div class="plan-refine-copy"><strong>计划需要更贴合你？</strong>' +
+      '<span>完善身高体重、目标与训练偏好，保存后会重排本周计划。</span></div>' +
+      '<button type="button" class="btn btn-sm btn-primary" data-action="open-profile">完善计划</button>' +
+      '</div>' +
       '<div class="plan-list">';
     state.plan.days.forEach(function (day) {
       html += daySummaryHtml(day);
@@ -1302,6 +1309,13 @@
       '</div>' +
       '<p class="form-note">自动：知识类问题会先检索；开启：每条消息都检索；关闭：只用模型知识。搜索使用你的 Key，通过你配置接口的 Search API 完成（官方为 DeepSeek Search API）。</p>' +
       '</div>' +
+      '<div class="form-section"><h3>' + icon('refresh', 'xs') + '自动刷新</h3>' +
+      '<input id="settings-auto-refresh" type="hidden" value="' + esc(s.autoRefresh) + '">' +
+      segmentHtml('settings-auto-refresh', s.autoRefresh, MF.AUTO_REFRESH_OPTIONS) +
+      '<p class="form-note">页面在前台时按间隔软刷新，更新日期、状态与训练计划；不会打断正在输入、生成中的对话或训练计时。切回页面时如果已超过间隔，也会立即刷新一次。</p>' +
+      '<div class="settings-actions"><button type="button" class="btn btn-sm" data-action="refresh-now">' +
+      icon('refresh', 'xs') + '立即刷新</button><span class="muted" style="font-size:8px;color:var(--dim)">只刷新当前页面数据</span></div>' +
+      '</div>' +
       '<div class="privacy-note">' + icon('lock', 'sm') +
       '<span>API Key 与身体档案保存在当前浏览器的 localStorage。对话与检索请求会从浏览器直接发送到你填写的接口。仅在自己信任的设备上使用。' +
       '<br>请使用 HTTPS 接口；自定义接口需要允许跨域（CORS）。清除站点数据会同时清除这些内容。</span></div>' +
@@ -1317,6 +1331,7 @@
     var base = normalizeBaseUrl(el('settings-base').value);
     var model = el('settings-model').value.trim() || 'deepseek-chat';
     var searchMode = el('settings-search-mode').value;
+    var autoRefresh = el('settings-auto-refresh').value;
     if (!/^https:\/\//i.test(base)) {
       toast('网页版仅支持 HTTPS 的 Base URL', 'error');
       return;
@@ -1325,9 +1340,11 @@
       apiKey: key,
       baseUrl: base,
       model: model,
-      searchMode: searchMode
+      searchMode: searchMode,
+      autoRefresh: autoRefresh
     });
     persist();
+    startAutoRefresh();
     closeSheet();
     render();
     toast(key ? 'AI 连接已保存' : '设置已保存', key ? 'success' : 'brand');
@@ -1357,7 +1374,8 @@
       apiKey: key,
       baseUrl: base,
       model: state.settings.model,
-      searchMode: state.settings.searchMode
+      searchMode: state.settings.searchMode,
+      autoRefresh: state.settings.autoRefresh
     });
     persist();
     render({ resetScroll: true });
@@ -1932,7 +1950,9 @@
       startedAt: Date.now(),
       elapsed: 0,
       current: first,
-      timer: null
+      timer: null,
+      rest: null,
+      restTimer: null
     };
     renderWorkout();
     workout.timer = setInterval(function () {
@@ -1945,6 +1965,7 @@
 
   function closeWorkout() {
     if (workout && workout.timer) clearInterval(workout.timer);
+    if (workout && workout.restTimer) clearInterval(workout.restTimer);
     workout = null;
     var root = el('workout-root');
     if (root) root.innerHTML = '';
@@ -1972,8 +1993,8 @@
       '<div class="workout-head"><div><span class="workout-live"><i></i>' +
       (allDone ? '训练完成' : '训练进行中') + '</span>' +
       '<h2>' + esc(day.title) + '</h2><p>' + esc(day.focus) + ' · ' + esc(MF.formatMonthDay(day.date)) + '</p></div>' +
-      '<div class="workout-head-right"><div class="workout-timer" id="workout-timer">' +
-      MF.formatClock(workout.elapsed) + '</div>' +
+      '<div class="workout-head-right"><div class="workout-clock"><span>总用时</span>' +
+      '<div class="workout-timer" id="workout-timer">' + MF.formatClock(workout.elapsed) + '</div></div>' +
       '<button type="button" class="icon-btn" data-action="workout-close" aria-label="结束训练">' +
       icon('close', 'sm') + '</button></div></div>';
 
@@ -1983,6 +2004,8 @@
         '<h3>今天的训练完成了</h3><p>用时 ' + MF.formatClock(workout.elapsed) + '，完成 ' + count +
         ' 个动作。补水和拉伸别忘了。</p>' +
         '<button type="button" class="btn btn-primary" data-action="workout-close">收下这份成就感</button></div>';
+    } else if (workout.rest) {
+      html += restTimerHtml();
     } else {
       html +=
         '<div class="workout-body">' +
@@ -1991,7 +2014,12 @@
         '<div class="current-ex"><span class="current-step">动作 ' + (workout.current + 1) + ' / ' + total +
         '</span><div class="current-name">' + esc(current.name) + '</div>' +
         '<div class="current-scheme"><strong>' + current.sets + ' 组</strong><span>×</span><strong>' +
-        esc(current.reps) + '</strong><span class="current-rest">休息 ' + current.restSec + 's</span></div>' +
+        esc(current.reps) + '</strong>' +
+        (current.restSec
+          ? '<button type="button" class="current-rest" data-action="workout-rest">' +
+            icon('clock', 'xs') + '休息 ' + current.restSec + 's · 计时</button>'
+          : '') +
+        '</div>' +
         (current.note ? '<p class="current-note">' + esc(current.note) + '</p>' : '') +
         '<div class="current-actions"><button type="button" class="btn" data-action="workout-prev"' +
         (workout.current === 0 ? ' disabled' : '') + '>' + icon('back', 'sm') + '上一项</button>' +
@@ -2018,6 +2046,139 @@
     root.innerHTML = html;
   }
 
+  function restTimerHtml() {
+    var rest = workout.rest;
+    var total = Math.max(1, rest.total);
+    var remaining = Math.max(0, rest.remaining);
+    var circumference = 2 * Math.PI * 68;
+    var offset = circumference * (1 - remaining / total);
+    var next = workout.day.exercises[rest.next] || workout.day.exercises[workout.current];
+    var ended = remaining <= 0;
+    var html =
+      '<div class="workout-body rest-body"><div class="rest-view ' + (rest.running ? 'is-running' : '') + '">' +
+      '<div class="rest-kicker"><span class="live-dot"></span>' +
+      (ended ? '休息结束' : rest.running ? '休息计时中' : '计时已暂停') + '</div>' +
+      '<div class="rest-ring">' +
+      '<svg viewBox="0 0 160 160" aria-hidden="true">' +
+      '<circle class="rest-track" cx="80" cy="80" r="68"></circle>' +
+      '<circle class="rest-fill" id="rest-ring-fill" cx="80" cy="80" r="68" style="stroke-dasharray:' +
+      circumference.toFixed(2) + ';stroke-dashoffset:' + offset.toFixed(2) + '"></circle></svg>' +
+      '<div class="rest-time" id="rest-time">' + MF.formatClock(remaining) + '</div>' +
+      '<span class="rest-unit">' + (ended ? '准备继续' : '剩余') + '</span></div>' +
+      '<div class="rest-next">' +
+      (next
+        ? '<span>下一项</span><strong>' + esc(next.name) + '</strong><em>' +
+          next.sets + ' 组 × ' + esc(next.reps) + '</em>'
+        : '<span>休息一下</span><strong>调整呼吸</strong>') +
+      '</div>' +
+      '<div class="rest-actions">' +
+      (ended
+        ? '<button type="button" class="btn" data-action="rest-add">' + icon('plus', 'xs') + '+15 秒</button>' +
+          '<button type="button" class="btn btn-primary" data-action="rest-skip">继续训练</button>'
+        : '<button type="button" class="btn" data-action="rest-pause">' +
+          icon(rest.running ? 'pause' : 'play', 'sm') + (rest.running ? '暂停' : '继续') + '</button>' +
+          '<button type="button" class="btn" data-action="rest-add">+15 秒</button>' +
+          '<button type="button" class="btn btn-primary" data-action="rest-skip">跳过休息</button>') +
+      '</div>' +
+      '<p class="rest-tip">' + (ended ? '准备好了就继续下一项。' : '深呼吸，放松肩颈，保持站立或慢走。') + '</p>' +
+      '</div>' +
+      '<div class="rest-foot"><button type="button" class="btn-text" data-action="workout-close">结束训练</button></div>' +
+      '</div>';
+    return html;
+  }
+
+  function updateRestDom() {
+    if (!workout || !workout.rest) return;
+    var rest = workout.rest;
+    var time = el('rest-time');
+    if (time) time.textContent = MF.formatClock(Math.max(0, rest.remaining));
+    var fill = el('rest-ring-fill');
+    if (fill) {
+      var circumference = 2 * Math.PI * 68;
+      fill.style.strokeDashoffset = (circumference * (1 - Math.max(0, rest.remaining) / Math.max(1, rest.total))).toFixed(2);
+    }
+  }
+
+  function tickRest() {
+    if (!workout || !workout.rest || !workout.rest.running) return;
+    var rest = workout.rest;
+    var remaining = Math.max(0, Math.ceil((rest.endAt - Date.now()) / 1000));
+    if (remaining === rest.remaining) return;
+    rest.remaining = remaining;
+    updateRestDom();
+    if (remaining <= 0) finishRest();
+  }
+
+  function finishRest() {
+    if (!workout || !workout.rest) return;
+    if (workout.restTimer) clearInterval(workout.restTimer);
+    workout.restTimer = null;
+    workout.rest.running = false;
+    workout.rest.remaining = 0;
+    renderWorkout();
+    if (navigator.vibrate) {
+      try { navigator.vibrate([120, 70, 120]); } catch (error) {}
+    }
+  }
+
+  function startRestTimer(seconds, nextIndex) {
+    if (!workout) return;
+    var total = Math.max(10, Math.min(300, Math.round(Number(seconds) || 45)));
+    if (workout.restTimer) clearInterval(workout.restTimer);
+    if (nextIndex !== undefined && nextIndex !== null) workout.current = nextIndex;
+    workout.rest = {
+      total: total,
+      remaining: total,
+      running: true,
+      endAt: Date.now() + total * 1000,
+      next: workout.current
+    };
+    renderWorkout();
+    workout.restTimer = setInterval(tickRest, 250);
+  }
+
+  function toggleRestTimer() {
+    if (!workout || !workout.rest) return;
+    var rest = workout.rest;
+    if (rest.running) {
+      rest.remaining = Math.max(0, Math.ceil((rest.endAt - Date.now()) / 1000));
+      rest.running = false;
+      if (workout.restTimer) clearInterval(workout.restTimer);
+      workout.restTimer = null;
+      renderWorkout();
+      return;
+    }
+    if (rest.remaining <= 0) return;
+    rest.running = true;
+    rest.endAt = Date.now() + rest.remaining * 1000;
+    if (workout.restTimer) clearInterval(workout.restTimer);
+    workout.restTimer = setInterval(tickRest, 250);
+    renderWorkout();
+  }
+
+  function addRestTime() {
+    if (!workout || !workout.rest) return;
+    var rest = workout.rest;
+    rest.total += 15;
+    rest.remaining += 15;
+    if (rest.running) rest.endAt += 15000;
+    if (!rest.running) {
+      rest.running = true;
+      rest.endAt = Date.now() + rest.remaining * 1000;
+      if (workout.restTimer) clearInterval(workout.restTimer);
+      workout.restTimer = setInterval(tickRest, 250);
+    }
+    renderWorkout();
+  }
+
+  function skipRest() {
+    if (!workout) return;
+    if (workout.restTimer) clearInterval(workout.restTimer);
+    workout.restTimer = null;
+    workout.rest = null;
+    renderWorkout();
+  }
+
   function workoutCompleteCurrent() {
     if (!workout) return;
     var day = workout.day;
@@ -2025,7 +2186,8 @@
     if (!current) return;
     var beforeAll = isDayDone(day);
     var map = doneFor(day.date);
-    if (!map[current.id]) {
+    var wasDone = Boolean(map[current.id]);
+    if (!wasDone) {
       setExerciseDone(day.date, current.id, true);
       persist();
     }
@@ -2046,8 +2208,13 @@
       }
     }
     if (next >= 0) workout.current = next;
-    renderWorkout();
-    if (!beforeAll && isDayDone(day)) toast('训练完成，做得很好', 'success');
+    var nowAll = isDayDone(day);
+    if (!wasDone && !nowAll && current.restSec) {
+      startRestTimer(current.restSec);
+    } else {
+      renderWorkout();
+    }
+    if (!beforeAll && nowAll) toast('训练完成，做得很好', 'success');
   }
 
   function workoutSelect(index) {
@@ -2139,7 +2306,19 @@
         break;
       case 'open-profile':
         closeSheet();
-        openProfileSheet();
+        try {
+          openProfileSheet();
+        } catch (error) {
+          if (window.console && console.error) console.error(error);
+          toast('档案面板打开失败，请刷新页面后重试', 'error');
+        }
+        break;
+      case 'refresh-now':
+        if (softRefresh(true)) {
+          toast('已刷新当前页面', 'success');
+        } else {
+          toast('当前正在操作，稍后再试', 'info');
+        }
         break;
       case 'close-sheet':
         closeSheet();
@@ -2189,6 +2368,18 @@
         break;
       case 'workout-complete':
         workoutCompleteCurrent();
+        break;
+      case 'workout-rest':
+        startRestTimer(workout && workout.day.exercises[workout.current] ? workout.day.exercises[workout.current].restSec : 45);
+        break;
+      case 'rest-pause':
+        toggleRestTimer();
+        break;
+      case 'rest-add':
+        addRestTime();
+        break;
+      case 'rest-skip':
+        skipRest();
         break;
       case 'workout-prev':
         workoutPrev();
@@ -2285,7 +2476,11 @@
     };
 
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) checkDayRollover();
+      if (!document.hidden) {
+        checkDayRollover();
+        var interval = autoRefreshMs();
+        if (interval && Date.now() - lastAutoRefreshAt >= interval) softRefresh(false);
+      }
     });
 
     window.addEventListener('resize', function () {
@@ -2315,6 +2510,40 @@
     render();
   }
 
+  function autoRefreshMs() {
+    var minutes = Number(state && state.settings && state.settings.autoRefresh) || 0;
+    return minutes > 0 ? minutes * 60000 : 0;
+  }
+
+  function startAutoRefresh() {
+    if (autoRefreshTimer) {
+      clearInterval(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+    lastAutoRefreshAt = Date.now();
+    var interval = autoRefreshMs();
+    if (!interval) return;
+    autoRefreshTimer = setInterval(function () {
+      if (document.hidden) return;
+      softRefresh(false);
+    }, interval);
+  }
+
+  function softRefresh(force) {
+    if (!state || document.hidden) return false;
+    if (workout || loading) return false;
+    if (!force && ui.sheet) return false;
+    if (!force && ui.tab === 'coach') return false;
+    var active = document.activeElement;
+    if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return false;
+    if (ui.tab === 'coach' && ui.chatDraft) return false;
+    var beforeDate = ui.today;
+    checkDayRollover();
+    if (!workout && (force || !ui.sheet) && beforeDate === ui.today) render();
+    lastAutoRefreshAt = Date.now();
+    return true;
+  }
+
   /* ---------------------------------------------------------------- */
   /* Boot                                                             */
   /* ---------------------------------------------------------------- */
@@ -2341,6 +2570,7 @@
       }, 420);
       if (dayTimer) clearInterval(dayTimer);
       dayTimer = setInterval(checkDayRollover, 60000);
+      startAutoRefresh();
     } catch (error) {
       showBootError(String(error && error.message ? error.message : error));
       if (window.console && console.error) console.error(error);

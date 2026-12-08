@@ -1,16 +1,18 @@
 'use strict';
 
-const CACHE = 'motion-fitness-web-v1.0.1';
+const CACHE = 'motion-fitness-web-v1.0.2';
 const SHELL = [
   './',
   './index.html',
-  './styles.css',
-  './core.js',
-  './app.js',
+  './styles.css?v=1.0.2',
+  './core.js?v=1.0.2',
+  './app.js?v=1.0.2',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
-  './icon-maskable-512.png'
+  './icon-maskable-512.png',
+  './icon-180.png',
+  './favicon-32.png'
 ];
 
 self.addEventListener('install', function (event) {
@@ -68,9 +70,8 @@ self.addEventListener('fetch', function (event) {
   }
 
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then(function (cached) {
-      if (cached) return cached;
-      return fetch(event.request).then(function (response) {
+    fetch(event.request)
+      .then(function (response) {
         if (response && response.status === 200) {
           const copy = response.clone();
           caches.open(CACHE).then(function (cache) {
@@ -78,7 +79,9 @@ self.addEventListener('fetch', function (event) {
           });
         }
         return response;
-      });
-    })
+      })
+      .catch(function () {
+        return caches.match(event.request, { ignoreSearch: true });
+      })
   );
 });

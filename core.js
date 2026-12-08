@@ -31,11 +31,20 @@
   };
   var SEARCH_CYCLE = ['auto', 'on', 'off'];
 
+  var AUTO_REFRESH_OPTIONS = [
+    { value: '0', label: '关闭', minutes: 0 },
+    { value: '1', label: '1 分钟', minutes: 1 },
+    { value: '5', label: '5 分钟', minutes: 5 },
+    { value: '15', label: '15 分钟', minutes: 15 },
+    { value: '30', label: '30 分钟', minutes: 30 }
+  ];
+
   var DEFAULT_SETTINGS = {
     apiKey: '',
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-chat',
-    searchMode: 'auto'
+    searchMode: 'auto',
+    autoRefresh: '5'
   };
 
   var DISCLAIMER =
@@ -177,7 +186,12 @@
       apiKey: typeof value.apiKey === 'string' ? value.apiKey.slice(0, 400) : '',
       baseUrl: safeText(value.baseUrl, 300) || DEFAULT_SETTINGS.baseUrl,
       model: safeText(value.model, 100) || DEFAULT_SETTINGS.model,
-      searchMode: SEARCH_MODES[value.searchMode] ? value.searchMode : 'auto'
+      searchMode: SEARCH_MODES[value.searchMode] ? value.searchMode : 'auto',
+      autoRefresh: AUTO_REFRESH_OPTIONS.some(function (option) {
+        return option.value === String(value.autoRefresh);
+      })
+        ? String(value.autoRefresh)
+        : DEFAULT_SETTINGS.autoRefresh
     };
   }
 
@@ -1333,6 +1347,7 @@
     WEEKDAYS_SHORT: WEEKDAYS_SHORT,
     SEARCH_MODES: SEARCH_MODES,
     SEARCH_CYCLE: SEARCH_CYCLE,
+    AUTO_REFRESH_OPTIONS: AUTO_REFRESH_OPTIONS,
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     SUGGESTIONS: SUGGESTIONS,
     DISCLAIMER: DISCLAIMER,
