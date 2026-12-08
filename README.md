@@ -1,5 +1,9 @@
 # 动刻 MOVE · GitHub Pages 网站
 
+> 在线地址：https://hanvoneberhard.github.io/motion-fitness/
+>
+> 仓库：https://github.com/hanvoneberhard/motion-fitness
+
 这是与 APK 共用核心代码的静态网站版，可直接部署到 GitHub Pages，也可以安装为 PWA（添加到手机主屏幕）。
 
 网站为纯静态文件，没有后端中转。AI 对话和联网搜索由浏览器直接请求你填写的 DeepSeek 接口；DeepSeek 官方接口已支持 CORS，因此不需要代理。自定义接口需要允许跨域（CORS）并使用 HTTPS。
